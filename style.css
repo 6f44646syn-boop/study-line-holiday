@@ -207,6 +207,56 @@ button:disabled { opacity: 0.5; cursor: default; }
 body:has(.dock[data-open="true"]) main { padding-bottom: calc(38vh + 120px); }
 body:has(.dock[data-open="false"]) main { padding-bottom: 120px; }
 
+/* Bite-size lessons and flashcards: one card per screen, the action always at the bottom */
+.streak { margin: var(--space-2) 0 0; color: var(--muted); font-weight: 600; }
+body:has(.player) main { padding-bottom: 0; }
+.player { max-width: 600px; margin: 0 auto; min-height: calc(100dvh - 100px); display: flex; flex-direction: column; }
+.player-top { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-6); }
+.player-top .bar { flex: 1; height: 12px; }
+.player-top .bar > span { transition: width 300ms cubic-bezier(0.22, 1, 0.36, 1); }
+.close { display: inline-flex; padding: 6px; margin-left: -6px; color: var(--muted); border-radius: 8px; }
+.close .icon { width: 24px; height: 24px; }
+button.link { border: 0; background: none; padding: 6px 4px; color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+.play-card { flex: 1; }
+.eyebrow { display: block; margin: 0 0 var(--space-3); font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: color-mix(in srgb, var(--subject, var(--muted)) 65%, var(--ink)); }
+.big { display: block; font-size: 21px; line-height: 1.5; }
+.big p { margin: 0 0 var(--space-3); max-width: none; }
+.steps { padding-left: 1.3em; margin: 0; }
+.steps li { margin-bottom: var(--space-3); }
+.steps li:last-child { animation: rise 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.tiles { display: grid; gap: var(--space-3); margin-top: var(--space-5); }
+.tile { justify-content: flex-start; text-align: left; white-space: normal; padding: 14px 16px; font-size: 18px; line-height: 1.4; border-width: 2px; border-radius: 12px; }
+.tile[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.tile.is-answer { border-color: var(--good); }
+.tile:disabled { opacity: 1; }
+.tile pre { margin: 0; background: none; border: 0; padding: 0; }
+#play-input { display: block; width: 100%; box-sizing: border-box; margin-top: var(--space-5); font: inherit; font-size: 19px; padding: 13px 15px; border: 2px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); }
+#play-input:focus { border-color: var(--accent); outline: none; }
+.play-bar { position: sticky; bottom: 0; display: grid; gap: var(--space-3); margin: var(--space-5) -16px 0; padding: var(--space-4) 16px calc(var(--space-4) + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+.play-bar.right { background: color-mix(in srgb, var(--good) 13%, var(--bg)); border-top-color: transparent; }
+.play-bar.wrong { background: color-mix(in srgb, var(--bad) 13%, var(--bg)); border-top-color: transparent; }
+.play-bar > button, .play-bar > .button, .self button { width: 100%; padding: 14px; font-size: 17px; font-weight: 700; border-radius: 12px; }
+.right > .primary { background: color-mix(in srgb, var(--good) 60%, #000); border-color: transparent; }
+.wrong > .primary { background: color-mix(in srgb, var(--bad) 70%, #000); border-color: transparent; }
+.verdict { margin: 0; font-size: 20px; font-weight: 800; }
+.right .verdict { color: var(--good); }
+.wrong .verdict { color: var(--bad); }
+.why, .why p { color: var(--muted); font-size: 15px; }
+.self { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.finish { flex: 1; display: flex; flex-direction: column; justify-content: center; text-align: center; }
+.finish h1 { margin-top: 0; }
+.xp { margin: var(--space-4) 0 var(--space-1); font-size: 56px; font-weight: 800; line-height: 1; color: color-mix(in srgb, var(--subject, var(--accent)) 65%, var(--ink)); font-variant-numeric: tabular-nums; }
+.deck-head h1 { margin: 0; font-size: 22px; }
+.deck-head { margin-bottom: var(--space-5); }
+.player-top .note { margin: 0; }
+.flashcard { flex: 1; cursor: pointer; display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: var(--space-3); min-height: 320px;
+  text-align: left; white-space: normal; padding: var(--space-6) var(--space-5); border: 2px solid var(--line); border-radius: 18px; background: var(--panel); }
+.flashcard.flipped { border-color: var(--subject, var(--accent)); }
+.flashcard .eyebrow { margin: 0; }
+.flashcard .hint { color: var(--muted); font-size: 14px; }
+.flashcard .why { display: block; margin-top: var(--space-3); }
+
 @media (max-width: 860px) {
   main { padding: 20px 16px 72px; }
   .top { padding: 10px 16px; gap: var(--space-2) var(--space-5); }

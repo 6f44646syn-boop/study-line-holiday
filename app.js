@@ -11,9 +11,9 @@ const TERM_ONE = new Date("2027-01-27T00:00:00+09:30");
 function loadProgress() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY)) || {};
-    return { done: saved.done || {}, attempts: saved.attempts || [] };
+    return { done: saved.done || {}, attempts: saved.attempts || [], xp: saved.xp || 0, known: saved.known || {} };
   } catch {
-    return { done: {}, attempts: [] };
+    return { done: {}, attempts: [], xp: 0, known: {} };
   }
 }
 let progress = loadProgress();
@@ -205,13 +205,14 @@ function home() {
       <h1>Summer holiday courses</h1>
       <p class="lead">Get ahead before Year 11. Pass each unit's quiz (80%) to open the next one. Lessons open as a quick 10-minute version on your phone and in full on the PC.</p>
       <p class="overall"><strong>${hours(totalDone)} of ${hours(total)} hours done</strong> · ${daysToTerm()} days until Term 1 · <a href="#/overview">Subject overview</a></p>
+      <p class="streak"><span class="num">${streak()}</span>-day streak · <span class="num">${progress.xp}</span> XP</p>
     </header>
     <ol class="courses">${COURSES.map((c) => {
       const next = nextStep(c);
       return `<li class="course-row" ${style(c)}>
         <div class="course-name">
           <h2><a href="#/c/${c.id}"><span class="dot" aria-hidden="true"></span>${esc(c.subjectName)}</a></h2>
-          <p>${next ? `Next: ${esc(next.title)}` : "Course finished"}</p>
+          <p>${next ? `Next: ${esc(next.title)}` : "Course finished"} · <a href="#/f/${c.id}">Flashcards</a></p>
         </div>
         <div class="course-progress">
           ${bar(c)}
@@ -258,6 +259,7 @@ function coursePage(course) {
           ${bar(course)}
           <p><strong class="num">${hours(doneMinutes(course))} of ${hours(totalMinutes(course))} hours done</strong> · ${pace(course)}</p>
         </div>
+        <a class="button" href="#/f/${course.id}">Flashcards</a>
         ${next ? `<a class="button primary" href="${next.href}">Continue: ${esc(next.title)} ${icon("arrow")}</a>` : ""}
       </div>
     </header>
@@ -335,9 +337,9 @@ function lessonPage({ course, unit, index, lesson }) {
       <p class="note">${esc(unit.title)} · ${kindLabel(lesson.kind)} · <span class="num">${lesson.minutes} min</span></p>
       <h1>${esc(lesson.title)}</h1>
       ${lesson.quick ? `<div class="modes" role="group" aria-label="Lesson version">
-        <button type="button" data-mode="quick" aria-pressed="${quickMode()}">Quick · 10 min</button>
+        <button type="button" data-mode="quick" aria-pressed="${quickMode()}">Bite-size · 10 min</button>
         <button type="button" data-mode="full" aria-pressed="${!quickMode()}">Full · ${lesson.minutes} min</button></div>` : ""}
-      ${lesson.quick && quickMode() ? markdown(lesson.quick, runnable) + `<p class="note">This is the quick version for revising on the go. Switch to Full for the whole lesson and its practice set.</p>` : markdown(lesson.body, runnable)}
+      ${markdown(lesson.body, runnable)}
       ${lesson.links && lesson.links.length ? `<div class="links"><h3>Links</h3><ul>${lesson.links.map((l) =>
         `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a></li>`).join("")}</ul></div>` : ""}
       <div class="actions">
@@ -440,6 +442,207 @@ async function runCode() {
   }
 }
 
+// ---------------------------------------------------------------- bite-size lessons: one card at a time
+
+const answerOf = (q) => q.kind === "choice" ? q.choices[q.answer] : q.kind === "number" ? `${q.value}${q.unit ? " " + q.unit : ""}` : q.accepted[0];
+
+// A lesson's quick version is "### Heading" sections of bullet points; questions carry "Answer: ...".
+function quickSections(md) {
+  const sections = [];
+  for (const line of md.replace(/\r/g, "").split("\n")) {
+    const heading = line.match(/^###\s+(.*)$/);
+    if (heading) sections.push({ title: heading[1].trim(), parts: [] });
+    else if (sections.length && line.trim()) {
+      const parts = sections[sections.length - 1].parts;
+      const item = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+      if (item || !parts.length || /^(Answer|Watch out):/.test(line.trim())) parts.push(item ? item[1] : line.trim());
+      else parts[parts.length - 1] += " " + line.trim();
+    }
+  }
+  // An "Answer:" on its own line belongs to the question before it.
+  for (const s of sections) {
+    s.parts = s.parts.reduce((out, p) => (/^Answer:/.test(p) && out.length ? out[out.length - 1] += " " + p : out.push(p), out), []);
+  }
+  return sections;
+}
+function quickChecks(lesson) {
+  return quickSections(lesson.quick || "").flatMap((s) => s.parts).filter((p) => p.includes("Answer:"))
+    .map((p, n) => { const [q, ...a] = p.split("Answer:"); return { id: `${lesson.id}~${n}`, q: q.trim(), a: a.join("Answer:").trim() }; });
+}
+
+function buildCards({ unit, lesson }) {
+  const cards = [];
+  for (const s of quickSections(lesson.quick)) {
+    const notes = s.parts.filter((p) => !p.includes("Answer:"));
+    if (/^(example|key steps)$/i.test(s.title) && notes.length) cards.push({ type: "steps", title: s.title, parts: notes, shown: 1 });
+    else if (/^key ideas$/i.test(s.title)) notes.forEach((p, n) => cards.push({ type: "idea", title: `Key idea ${n + 1} of ${notes.length}`, md: p }));
+    else if (notes.length) cards.push({ type: "idea", title: /^quick check$/i.test(s.title) ? "Remember" : s.title, md: notes.join("\n\n") });
+  }
+  for (const check of quickChecks(lesson)) cards.push({ type: "check", ...check });
+  const questions = unit.quiz.questions, k = unit.lessons.indexOf(lesson);
+  if (questions.length) [...new Set([(2 * k) % questions.length, (2 * k + 1) % questions.length])].forEach((j) => cards.push({ type: "quiz", q: questions[j] }));
+  return cards;
+}
+
+// Short answers ("3", "13 cm", "No") are marked automatically; longer ones are self-marked after a reveal.
+function autoMark(answer, typed) {
+  const a = answer.replace(/\.$/, "").trim();
+  const squash = (s) => s.replace(/\s+/g, "").replace(/−/g, "-").toLowerCase();
+  if (typed.trim() && squash(typed.replace(/\.$/, "")) === squash(a)) return true;
+  const yesNo = a.match(/^(yes|no)\b/i);
+  if (yesNo) return typed.trim().toLowerCase().startsWith(yesNo[1].toLowerCase());
+  if (!/^[-−+]?\d[\d,]*(\.\d+)?\s*[a-zA-Zµ°%²³/]*(\s[a-zA-Z²³/]+)?$/.test(a)) return null;
+  const value = parseNumber(a), got = parseNumber(typed), places = (a.match(/\.(\d+)/) || ["", ""])[1].length;
+  return got !== null && Math.abs(got - value) <= (places ? 0.5 * 10 ** -places : 1e-9) + 1e-9;
+}
+
+let player = null;
+const meter = (percent, label) => `<div class="bar" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div>`;
+
+function playerPage(found) {
+  const { course, index, lesson } = found;
+  crumbs.innerHTML = `<a href="#/">Courses</a> / <a href="#/c/${course.id}">${esc(course.subjectName)}</a> / ${unitName(index)}`;
+  if (!unlocked(course, index)) return lockedPage(course);
+  if (!player || player.id !== lesson.id) player = { id: lesson.id, cards: buildCards(found), i: 0, phase: "ask", xp: 0 };
+  const top = `<div class="player-top">
+      <a class="close" href="#/c/${course.id}" aria-label="Close lesson">${icon("back")}</a>
+      ${meter(Math.round((player.i / player.cards.length) * 100), "Lesson progress")}
+      <button type="button" class="link" data-mode="full">Full lesson</button></div>`;
+  const card = player.cards[player.i];
+  if (!card) return `<div class="player" ${style(course)}>${top}${finishCard(found)}</div>`;
+  return `<div class="player" ${style(course)}>${top}<div class="play-card">${cardBody(card)}</div>${playBar(card)}</div>`;
+}
+
+function cardBody(card) {
+  if (card.type === "idea") return `<p class="eyebrow">${esc(card.title)}</p><div class="big">${markdown(card.md)}</div>`;
+  if (card.type === "steps") return `<p class="eyebrow">${esc(card.title)}</p><ol class="steps big">
+    ${card.parts.slice(0, card.shown).map((p) => `<li>${inline(p)}</li>`).join("")}</ol>`;
+  const asking = player.phase === "ask";
+  if (card.type === "check") return `<p class="eyebrow">Quick check</p><div class="big">${markdown(card.q)}</div>
+    <input id="play-input" type="text" autocomplete="off" aria-label="Your answer" placeholder="Type your answer" value="${esc(player.typed || "")}" ${asking ? "" : "disabled"}>`;
+  const q = card.q;
+  const field = q.kind === "choice"
+    ? `<div class="tiles">${q.choices.map((c, i) => `<button type="button" class="tile ${!asking && i === q.answer ? "is-answer" : ""}" data-play="choose" data-value="${i}"
+        aria-pressed="${player.choice === i}" ${asking ? "" : "disabled"}>${c.includes("\n") ? `<pre><code>${esc(c)}</code></pre>` : inline(c)}</button>`).join("")}</div>`
+    : `<input id="play-input" type="text" autocomplete="off" aria-label="Your answer" placeholder="Type your answer${q.unit ? ` (${esc(q.unit)})` : ""}" value="${esc(player.typed || "")}" ${asking ? "" : "disabled"}>`;
+  return `<p class="eyebrow">Practice question</p><div class="big">${markdown(q.prompt)}</div>${field}`;
+}
+
+function playBar(card) {
+  if (card.type === "steps" && card.shown < card.parts.length) return `<div class="play-bar"><button type="button" class="primary" data-play="step">Next step</button></div>`;
+  if (card.type === "idea" || card.type === "steps") return `<div class="play-bar"><button type="button" class="primary" data-play="continue">Continue</button></div>`;
+  if (player.phase === "ask") {
+    const ready = card.type === "check" || card.q.kind !== "choice" || player.choice !== undefined;
+    return `<div class="play-bar"><button type="button" class="primary" data-play="check" ${ready ? "" : "disabled"}>${card.type === "check" ? "Check" : "Check answer"}</button></div>`;
+  }
+  const answer = card.type === "check" ? card.a : answerOf(card.q);
+  const why = card.type === "quiz" ? `<div class="why">${markdown(card.q.explanation)}</div>` : "";
+  if (player.correct === null) return `<div class="play-bar reveal"><p class="verdict">Answer</p><div>${markdown(answer)}</div>
+    <div class="self"><button type="button" data-play="self" data-value="no">Not quite</button><button type="button" class="primary" data-play="self" data-value="yes">I got it</button></div></div>`;
+  return `<div class="play-bar ${player.correct ? "right" : "wrong"}" role="status">
+    <p class="verdict">${player.correct ? "Nice one" : "Not quite"}</p>
+    ${player.correct ? "" : `<div>Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}</div>`}${why}
+    <button type="button" class="primary" data-play="continue">Continue</button></div>`;
+}
+
+function finishCard({ course, lesson }) {
+  const next = nextStep(course);
+  return `<div class="finish" role="status"><p class="eyebrow">Lesson complete</p><h1>${esc(lesson.title)}</h1>
+    <p class="xp">+${player.xp + 10} XP</p><p class="note"><span class="num">${streak()}</span>-day streak</p>
+    <div class="play-bar">${next ? `<a class="button primary" href="${next.href}">Next: ${esc(next.title)}</a>` : ""}
+      <a class="button" href="#/f/${course.id}">Flashcards</a></div></div>`;
+}
+
+function playAction(action, value) {
+  const card = player.cards[player.i];
+  const input = document.getElementById("play-input");
+  if (input) player.typed = input.value;
+  if (action === "step") card.shown++;
+  else if (action === "choose") player.choice = Number(value);
+  else if (action === "check") {
+    if (card.type === "quiz") player.correct = isCorrect(card.q, card.q.kind === "choice" ? player.choice : player.typed);
+    else player.correct = autoMark(card.a, player.typed || "");
+    player.phase = "feedback";
+  } else if (action === "self" || action === "continue") {
+    if (action === "self") player.correct = value === "yes";
+    if (player.phase === "feedback") {
+      if (player.correct) player.xp += 10;
+      else if (!card.retry) player.cards.push({ ...card, retry: true });  // missed ones come back once at the end
+    }
+    Object.assign(player, { i: player.i + 1, phase: "ask", choice: undefined, correct: undefined, typed: "" });
+    if (player.i === player.cards.length) {
+      const lesson = find(player.id).lesson;
+      if (!isDone(lesson)) progress.done[lesson.id] = new Date().toISOString();
+      progress.xp += player.xp + 10;
+      save();
+    }
+  }
+  render();
+  document.querySelector(".play-bar .primary:not(:disabled)")?.focus({ preventScroll: true });
+  if (action === "continue" || action === "step") document.getElementById("play-input")?.focus({ preventScroll: true });
+}
+
+// Days in a row (ending today or yesterday) with a lesson done or a quiz taken.
+function streak() {
+  const day = (iso) => new Date(iso).toLocaleDateString("en-CA");
+  const days = new Set([...Object.values(progress.done), ...progress.attempts.map((a) => a.date)].map(day));
+  const d = new Date();
+  if (!days.has(day(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  for (; days.has(day(d)); n++) d.setDate(d.getDate() - 1);
+  return n;
+}
+
+// ---------------------------------------------------------------- flashcards
+
+let deck = null;
+function flashcards(course) {
+  const units = [...course.units.entries(), ...course.revision.map((u) => [-1, u])].filter(([index]) => unlocked(course, index));
+  return units.flatMap(([, unit]) => [
+    ...unit.lessons.flatMap(quickChecks).map((c) => ({ id: c.id, front: c.q, back: c.a, unit: unit.title })),
+    ...unit.quiz.questions.filter((q) => q.kind !== "choice").map((q) => ({ id: q.id, front: q.prompt, back: answerOf(q), more: q.explanation, unit: unit.title })),
+  ]);
+}
+function deckPage(course) {
+  crumbs.innerHTML = `<a href="#/">Courses</a> / <a href="#/c/${course.id}">${esc(course.subjectName)}</a> / Flashcards`;
+  const all = flashcards(course);
+  const knownCount = all.filter((c) => progress.known[c.id]).length;
+  if (!deck || deck.courseId !== course.id) {
+    // Rounds of 20: cards not yet known first (in course order), topped up with a shuffle of known ones.
+    const fresh = all.filter((c) => !progress.known[c.id]);
+    const known = all.filter((c) => progress.known[c.id]).sort(() => Math.random() - 0.5);
+    deck = { courseId: course.id, cards: [...fresh, ...known].slice(0, 20), i: 0, flipped: false, right: 0 };
+  }
+  const head = `<header class="deck-head"><h1>${esc(course.subjectName)} flashcards</h1>
+    <p class="note"><span class="num">${knownCount} of ${all.length}</span> known · from the units you've opened</p></header>`;
+  const card = deck.cards[deck.i];
+  if (!card) return `<div class="player" ${style(course)}>${head}<div class="finish" role="status"><p class="eyebrow">Round done</p>
+    <p class="xp">${deck.right} / ${deck.cards.length}</p><p class="note">knew it first time</p>
+    <div class="play-bar"><button type="button" class="primary" data-card="restart">Another round</button><a class="button" href="#/c/${course.id}">Back to the course</a></div></div></div>`;
+  return `<div class="player" ${style(course)}>${head}
+    <div class="player-top">${meter(Math.round((deck.i / deck.cards.length) * 100), "Round progress")}<span class="num note">${deck.i + 1} / ${deck.cards.length}</span></div>
+    <div class="flashcard ${deck.flipped ? "flipped" : ""}" data-card="flip" aria-live="polite">
+      <p class="eyebrow">${deck.flipped ? "Answer" : esc(card.unit)}</p>
+      <div class="big">${deck.flipped ? markdown(card.back) + (card.more ? `<div class="why">${markdown(card.more)}</div>` : "") : markdown(card.front)}</div>
+      ${deck.flipped ? "" : `<p class="hint">Tap the card to flip it</p>`}</div>
+    <div class="play-bar">${deck.flipped
+      ? `<div class="self"><button type="button" data-card="again">Still learning</button><button type="button" class="primary" data-card="know">Knew it</button></div>`
+      : `<button type="button" class="primary" data-card="flip">Show answer</button>`}</div></div>`;
+}
+function cardAction(action) {
+  const card = deck.cards[deck.i];
+  if (action === "flip") deck.flipped = !deck.flipped;
+  else if (action === "restart") deck = null;
+  else {
+    if (action === "know") { progress.known[card.id] = new Date().toISOString(); if (!card.again) deck.right++; save(); }
+    else { delete progress.known[card.id]; save(); if (!card.again) deck.cards.push({ ...card, again: true }); }
+    deck.i++;
+    deck.flipped = false;
+  }
+  render();
+  document.querySelector(".play-bar .primary")?.focus({ preventScroll: true });
+}
+
 // Quick mode is the phone version: on by default on small screens, remembered once chosen.
 function quickMode() {
   const saved = localStorage.getItem("studyline-mode");
@@ -487,7 +690,7 @@ function questionHTML(q, n, total) {
   let feedback = "";
   if (marked) {
     const right = marked.correct[n];
-    const answer = q.kind === "choice" ? q.choices[q.answer] : q.kind === "number" ? `${q.value}${q.unit ? " " + q.unit : ""}` : q.accepted[0];
+    const answer = answerOf(q);
     feedback = `<div class="feedback ${right ? "right" : "wrong"}"><strong>${right ? "Correct" : "Not quite"}</strong>
       ${right ? "" : `<br>Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}`}
       <div>${markdown(q.explanation)}</div></div>`;
@@ -518,11 +721,14 @@ function render() {
   } else if (kind === "l" || kind === "q") {
     const found = find(id);
     if (!found) html = home();
-    else if (kind === "l" && found.lesson) html = lessonPage(found);
+    else if (kind === "l" && found.lesson) html = found.lesson.quick && quickMode() ? playerPage(found) : lessonPage(found);
     else if (kind === "q" && found.quiz) {
       if (render.lastQuiz !== id) { responses = {}; marked = null; render.lastQuiz = id; }
       html = quizPage(found);
     } else html = home();
+  } else if (kind === "f") {
+    const course = COURSES.find((c) => c.id === id);
+    html = course ? deckPage(course) : home();
   } else if (kind === "overview") {
     html = overviewPage();
   } else if (kind === "backup") {
@@ -531,6 +737,8 @@ function render() {
     html = home();
   }
   if (kind !== "q") render.lastQuiz = null;
+  if (kind !== "l") player = null;
+  if (kind !== "f") deck = null;
   app.innerHTML = html;
   const side = app.querySelector("[data-side]");
   if (side && window.matchMedia("(min-width: 861px)").matches) side.open = true;
@@ -547,6 +755,10 @@ app.addEventListener("click", (event) => {
     setTimeout(() => { copy.textContent = "Copy"; }, 1200);
     return;
   }
+  const play = event.target.closest("[data-play]");
+  if (play) { playAction(play.dataset.play, play.dataset.value); return; }
+  const flash = event.target.closest("[data-card]");
+  if (flash) { cardAction(flash.dataset.card); return; }
   const tryIt = event.target.closest(".try");
   if (tryIt) {
     const editor = document.getElementById("code");
@@ -577,7 +789,7 @@ app.addEventListener("click", (event) => {
   if (event.target.id === "restore") {
     try {
       const restored = JSON.parse(document.getElementById("backup").value);
-      progress = { done: restored.done || {}, attempts: restored.attempts || [] };
+      progress = { done: restored.done || {}, attempts: restored.attempts || [], xp: restored.xp || 0, known: restored.known || {} };
       save();
       location.hash = "#/";
     } catch {
@@ -594,6 +806,11 @@ function setDock(open) {
 
 let escaped = false;
 app.addEventListener("keydown", (event) => {
+  if (event.target.id === "play-input" && event.key === "Enter") {
+    event.preventDefault();
+    document.querySelector(".play-bar .primary:not(:disabled)")?.click();
+    return;
+  }
   if (event.target.id !== "code") return;
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runCode(); return; }
   if (event.key === "Escape") { escaped = true; return; }
