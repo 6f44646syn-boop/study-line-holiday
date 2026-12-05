@@ -8,19 +8,92 @@ const TERM_ONE = new Date("2027-01-27T00:00:00+09:30");
 
 // ---------------------------------------------------------------- progress (saved in this browser)
 
+// Each browser gets an id so XP earned on the phone and on the PC add up instead of overwriting.
+const DEVICE = localStorage.getItem("studyline-device") || Math.random().toString(36).slice(2, 10);
+localStorage.setItem("studyline-device", DEVICE);
+
+function shape(saved = {}) {
+  const xpBy = saved.xpBy || (saved.xp ? { [DEVICE]: saved.xp } : {});
+  return { done: saved.done || {}, attempts: saved.attempts || [], xpBy, known: saved.known || {}, best: saved.best || {}, days: saved.days || {} };
+}
 function loadProgress() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY)) || {};
-    return { done: saved.done || {}, attempts: saved.attempts || [], xp: saved.xp || 0, known: saved.known || {}, best: saved.best || {}, days: saved.days || {} };
-  } catch {
-    return { done: {}, attempts: [], xp: 0, known: {}, best: {}, days: {} };
-  }
+  try { return shape(JSON.parse(localStorage.getItem(STORE_KEY)) || {}); } catch { return shape(); }
 }
 let progress = loadProgress();
+const totalXp = () => Object.values(progress.xpBy).reduce((t, n) => t + n, 0);
+const addXp = (n) => { progress.xpBy[DEVICE] = (progress.xpBy[DEVICE] || 0) + n; };
 function save() {
   progress.days[new Date().toLocaleDateString("en-CA")] = true;
   localStorage.setItem(STORE_KEY, JSON.stringify(progress));
+  clearTimeout(save.timer);
+  save.timer = setTimeout(sync, 2000);
 }
+
+// Two devices' progress combined: anything done on either counts.
+// shortcut: un-marking a lesson or forgetting a flashcard comes back from the other device; needs deletion records if that matters.
+function merge(a, b) {
+  const earliest = (x, y) => (!x || (y && y < x) ? y : x);
+  const done = { ...a.done };
+  for (const [id, date] of Object.entries(b.done)) done[id] = earliest(done[id], date);
+  const seen = new Set(a.attempts.map((t) => t.quizID + t.date));
+  const attempts = [...a.attempts, ...b.attempts.filter((t) => !seen.has(t.quizID + t.date))].sort((x, y) => (x.date < y.date ? -1 : 1));
+  const xpBy = { ...a.xpBy };
+  for (const [device, n] of Object.entries(b.xpBy)) xpBy[device] = Math.max(xpBy[device] || 0, n);
+  const best = { ...a.best };
+  for (const [key, r] of Object.entries(b.best)) best[key] = { score: Math.max(best[key]?.score || 0, r.score), run: Math.max(best[key]?.run || 0, r.run) };
+  return { done, attempts, xpBy, known: { ...b.known, ...a.known }, best, days: { ...a.days, ...b.days } };
+}
+
+// ---------------------------------------------------------------- sync through a private gist in the student's own GitHub
+
+const SYNC_KEY = "studyline-sync";  // { token, gist }: stays on this device, never synced
+const GIST_NAME = "Study Line holiday progress", GIST_FILE = "study-line-progress.json";
+let syncStatus = "";
+const syncConfig = () => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)); } catch { return null; } };
+
+async function github(path, token, options = {}) {
+  const response = await fetch("https://api.github.com" + path, { ...options, cache: "no-store",
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" } });
+  if (response.status === 401) throw new Error("GitHub didn't accept the key. It may have expired: make a new one and paste it in again.");
+  if (!response.ok) throw new Error(`GitHub answered ${response.status}. Try again later.`);
+  return response.json();
+}
+
+async function sync() {
+  const config = syncConfig();
+  if (!config) return;
+  if (sync.busy) { sync.again = true; return; }
+  sync.busy = true;
+  try {
+    if (!config.gist) {
+      const mine = await github("/gists?per_page=100", config.token);
+      config.gist = mine.find((g) => g.description === GIST_NAME)?.id
+        || (await github("/gists", config.token, { method: "POST",
+          body: JSON.stringify({ description: GIST_NAME, public: false, files: { [GIST_FILE]: { content: JSON.stringify(progress) } } }) })).id;
+      localStorage.setItem(SYNC_KEY, JSON.stringify(config));
+    }
+    const gist = await github(`/gists/${config.gist}`, config.token);
+    const remote = shape(JSON.parse(gist.files[GIST_FILE]?.content || "{}"));
+    const merged = merge(progress, remote);
+    if (JSON.stringify(merged) !== JSON.stringify(remote)) {
+      await github(`/gists/${config.gist}`, config.token, { method: "PATCH", body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(merged) } } }) });
+    }
+    const before = JSON.stringify(progress);
+    progress = merge(progress, remote);  // progress may have changed while we waited
+    const changed = JSON.stringify(progress) !== before;
+    localStorage.setItem(STORE_KEY, JSON.stringify(progress));
+    syncStatus = `Synced at ${new Date().toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}.`;
+    // Don't redraw mid-lesson, quiz, flashcards or endless round; the new numbers show on the next page.
+    if ((changed && !/^#\/[lqef]\//.test(location.hash)) || location.hash === "#/backup") render();
+  } catch (error) {
+    syncStatus = error.message;
+    if (location.hash === "#/backup") render();
+  } finally {
+    sync.busy = false;
+    if (sync.again) { sync.again = false; sync(); }
+  }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sync(); });
 
 const isDone = (lesson) => Boolean(progress.done[lesson.id]);
 function bestPercent(quiz) {
@@ -208,7 +281,7 @@ function home() {
       <h1>Summer holiday courses</h1>
       <p class="lead">Get ahead before Year 11. Pass each unit's quiz (80%) to open the next one. Lessons are bite-size, tap-only cards on your phone and in full on the PC.</p>
       <p class="overall"><strong>${hours(totalDone)} of ${hours(total)} hours done</strong> · ${daysToTerm()} days until Term 1 · <a href="#/overview">Subject overview</a></p>
-      <p class="streak"><span class="num">${streak()}</span>-day streak · <span class="num">${progress.xp}</span> XP</p>
+      <p class="streak"><span class="num">${streak()}</span>-day streak · <span class="num">${totalXp()}</span> XP</p>
       <p><a class="button primary" href="#/e/all">Endless mode: all subjects</a></p>
     </header>
     <ol class="courses">${COURSES.map((c) => {
@@ -226,7 +299,7 @@ function home() {
           : `<a class="button" href="#/c/${c.id}">Review</a>`}
       </li>`;
     }).join("")}</ol>
-    <p class="note">Progress is saved in this browser only. <a href="#/backup">Back up or restore progress</a>.</p>`;
+    <p class="note">${syncConfig() ? "Progress syncs between your devices." : "Progress is saved in this browser only."} <a href="#/backup">Sync with your phone or PC</a>.</p>`;
 }
 
 // Every subject's units on one page; each unit opens its first lesson (or the course page while it's locked).
@@ -619,7 +692,7 @@ function playAction(action, value) {
     if (player.i === player.cards.length) {
       const lesson = find(player.id).lesson;
       if (!isDone(lesson)) progress.done[lesson.id] = new Date().toISOString();
-      progress.xp += player.xp + 10;
+      addXp(player.xp + 10);
       save();
     }
   }
@@ -666,7 +739,7 @@ function endlessAction(action, value) {
     endless.run = endless.correct ? endless.run + 1 : 0;
     const best = progress.best[endless.key] || { score: 0, run: 0 };
     progress.best[endless.key] = { score: Math.max(best.score, endless.score), run: Math.max(best.run, endless.run) };
-    if (endless.correct) progress.xp += 5;
+    if (endless.correct) addXp(5);
     save();
   } else if (action === "continue") endless.card = null;
   render();
@@ -795,11 +868,26 @@ function lockedPage(course) {
 }
 
 function backupPage() {
-  crumbs.innerHTML = `<a href="#/">Courses</a> / Backup`;
-  return `<h1>Back up or restore progress</h1>
-    <p class="lead">Progress lives in this browser. Copy the text below somewhere safe, or paste a backup in and restore it.</p>
-    <textarea id="backup" rows="10" aria-label="Progress backup">${esc(JSON.stringify(progress))}</textarea>
-    <div class="actions"><button type="button" id="restore" class="primary">Restore from the text above</button></div>`;
+  crumbs.innerHTML = `<a href="#/">Courses</a> / Sync`;
+  const sync = syncConfig()
+    ? `<p><strong>Sync is on.</strong> <span role="status">${esc(syncStatus || "Syncing…")}</span></p>
+      <div class="actions"><button type="button" id="sync-now" class="primary">Sync now</button><button type="button" id="sync-off">Turn sync off on this device</button></div>`
+    : `<ol>
+        <li>On github.com, open Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic).</li>
+        <li>Name it "Study Line", set it to never expire (or a date after the holidays) and tick only <strong>gist</strong>. Generate it and copy it.</li>
+        <li>Paste it below, on your phone and on the PC. Both then share one private gist in your account.</li>
+      </ol>
+      <p class="note">The key can only read and write your gists. It's kept in this browser, so only paste it on your own devices.</p>
+      <p><input id="sync-token" type="password" autocomplete="off" aria-label="GitHub key" placeholder="ghp_…"></p>
+      <div class="actions"><button type="button" id="sync-on" class="primary">Turn sync on</button></div>
+      ${syncStatus ? `<p role="status">${esc(syncStatus)}</p>` : ""}`;
+  return `<h1>Sync your phone and PC</h1>
+    <p class="lead">Lessons done, quiz scores, XP, flashcards and streaks on one device show up on the other.</p>
+    ${sync}
+    <h2>Back up or restore</h2>
+    <p>Copy the text below somewhere safe, or paste a backup in and restore it. Restoring adds to what's here.</p>
+    <textarea id="backup" rows="8" aria-label="Progress backup">${esc(JSON.stringify(progress))}</textarea>
+    <div class="actions"><button type="button" id="restore">Restore from the text above</button></div>`;
 }
 
 // ---------------------------------------------------------------- routing and events
@@ -883,10 +971,20 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (event.target.id === "retry") { responses = {}; marked = null; render(); window.scrollTo(0, 0); return; }
+  if (event.target.id === "sync-on") {
+    const token = document.getElementById("sync-token").value.trim();
+    if (!token) return;
+    localStorage.setItem(SYNC_KEY, JSON.stringify({ token }));
+    syncStatus = "Syncing…";
+    render();
+    sync();
+    return;
+  }
+  if (event.target.id === "sync-now") { syncStatus = "Syncing…"; render(); sync(); return; }
+  if (event.target.id === "sync-off") { localStorage.removeItem(SYNC_KEY); syncStatus = ""; render(); return; }
   if (event.target.id === "restore") {
     try {
-      const restored = JSON.parse(document.getElementById("backup").value);
-      progress = { done: restored.done || {}, attempts: restored.attempts || [], xp: restored.xp || 0, known: restored.known || {}, best: restored.best || {}, days: restored.days || {} };
+      progress = merge(progress, shape(JSON.parse(document.getElementById("backup").value)));
       save();
       location.hash = "#/";
     } catch {
@@ -935,3 +1033,4 @@ app.addEventListener("submit", (event) => {
 });
 
 render();
+sync();

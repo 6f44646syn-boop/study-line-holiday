@@ -174,7 +174,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .feedback.right strong { color: var(--good); }
 .feedback.wrong strong { color: var(--bad); }
 .score { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
-#backup { width: 100%; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+#backup, #sync-token { width: 100%; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+#sync-token { font-size: 16px; }
 
 /* Subject overview */
 .overview { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--space-5); }
