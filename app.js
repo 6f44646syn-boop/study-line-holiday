@@ -392,9 +392,7 @@ function loadPython(out) {
       const asked = output.textContent.split("\n").pop();
       let typed;
       try { typed = prompt(asked || "Python is waiting for input:"); } catch {
-        write(output, "
-[input() needs a pop-up box and this browser blocks them. Open the site in Chrome, Edge or Safari, or swap input() for a fixed value while you test.]
-", "err");
+        write(output, "\n[input() needs a pop-up box and this browser blocks them. Open the site in Chrome, Edge or Safari, or swap input() for a fixed value while you test.]\n", "err");
         return null;
       }
       if (typed === null) return null;
