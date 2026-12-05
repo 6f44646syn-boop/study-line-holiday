@@ -11,13 +11,16 @@ const TERM_ONE = new Date("2027-01-27T00:00:00+09:30");
 function loadProgress() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY)) || {};
-    return { done: saved.done || {}, attempts: saved.attempts || [], xp: saved.xp || 0, known: saved.known || {} };
+    return { done: saved.done || {}, attempts: saved.attempts || [], xp: saved.xp || 0, known: saved.known || {}, best: saved.best || {}, days: saved.days || {} };
   } catch {
-    return { done: {}, attempts: [], xp: 0, known: {} };
+    return { done: {}, attempts: [], xp: 0, known: {}, best: {}, days: {} };
   }
 }
 let progress = loadProgress();
-function save() { localStorage.setItem(STORE_KEY, JSON.stringify(progress)); }
+function save() {
+  progress.days[new Date().toLocaleDateString("en-CA")] = true;
+  localStorage.setItem(STORE_KEY, JSON.stringify(progress));
+}
 
 const isDone = (lesson) => Boolean(progress.done[lesson.id]);
 function bestPercent(quiz) {
@@ -203,16 +206,17 @@ function home() {
   return `
     <header class="page-head">
       <h1>Summer holiday courses</h1>
-      <p class="lead">Get ahead before Year 11. Pass each unit's quiz (80%) to open the next one. Lessons open as a quick 10-minute version on your phone and in full on the PC.</p>
+      <p class="lead">Get ahead before Year 11. Pass each unit's quiz (80%) to open the next one. Lessons are bite-size, tap-only cards on your phone and in full on the PC.</p>
       <p class="overall"><strong>${hours(totalDone)} of ${hours(total)} hours done</strong> · ${daysToTerm()} days until Term 1 · <a href="#/overview">Subject overview</a></p>
       <p class="streak"><span class="num">${streak()}</span>-day streak · <span class="num">${progress.xp}</span> XP</p>
+      <p><a class="button primary" href="#/e/all">Endless mode: all subjects</a></p>
     </header>
     <ol class="courses">${COURSES.map((c) => {
       const next = nextStep(c);
       return `<li class="course-row" ${style(c)}>
         <div class="course-name">
           <h2><a href="#/c/${c.id}"><span class="dot" aria-hidden="true"></span>${esc(c.subjectName)}</a></h2>
-          <p>${next ? `Next: ${esc(next.title)}` : "Course finished"} · <a href="#/f/${c.id}">Flashcards</a></p>
+          <p>${next ? `Next: ${esc(next.title)}` : "Course finished"} · <a href="#/f/${c.id}">Flashcards</a> · <a href="#/e/${c.id}">Endless</a></p>
         </div>
         <div class="course-progress">
           ${bar(c)}
@@ -260,6 +264,7 @@ function coursePage(course) {
           <p><strong class="num">${hours(doneMinutes(course))} of ${hours(totalMinutes(course))} hours done</strong> · ${pace(course)}</p>
         </div>
         <a class="button" href="#/f/${course.id}">Flashcards</a>
+        <a class="button" href="#/e/${course.id}">Endless</a>
         ${next ? `<a class="button primary" href="${next.href}">Continue: ${esc(next.title)} ${icon("arrow")}</a>` : ""}
       </div>
     </header>
@@ -466,11 +471,96 @@ function quickSections(md) {
   return sections;
 }
 function quickChecks(lesson) {
-  return quickSections(lesson.quick || "").flatMap((s) => s.parts).filter((p) => p.includes("Answer:"))
-    .map((p, n) => { const [q, ...a] = p.split("Answer:"); return { id: `${lesson.id}~${n}`, q: q.trim(), a: a.join("Answer:").trim() }; });
+  const pairs = [];
+  for (const part of quickSections(lesson.quick || "").flatMap((s) => s.parts).filter((p) => p.includes("Answer:"))) {
+    // Some bullets hold several "question? Answer: ..." pairs in a row: the next question is the last sentence ending in "?".
+    const pieces = part.split("Answer:");
+    let q = pieces[0];
+    for (const piece of pieces.slice(1, -1)) {
+      const ask = piece.lastIndexOf("?");
+      const cut = ask < 0 ? -1 : Math.max(...[". ", "! ", "? "].map((end) => piece.lastIndexOf(end, ask - 1)));
+      if (cut < 0) { q += "Answer:" + piece; continue; }
+      pairs.push([q, piece.slice(0, cut + 1)]);
+      q = piece.slice(cut + 2);
+    }
+    pairs.push([q, pieces[pieces.length - 1]]);
+  }
+  return pairs.map(([q, a], n) => ({ id: `${lesson.id}~${n}`, q: q.trim(), a: a.trim() }));
 }
 
-function buildCards({ unit, lesson }) {
+// Every phone question is multiple choice. A typed-answer question gets wrong options from near-miss
+// numbers, or from other answers in the same unit (then the course).
+const NUMERIC = /^([-−+]?\d[\d,]*(?:\.\d+)?)(\s*[a-zA-Zµ°%²³/]*(?:\s[a-zA-Z²³/]+)?)$/;
+
+// Seeded random, so a question's options keep their order while it's on screen.
+function seeded(text) {
+  let h = 1779033703;
+  for (const ch of text) h = Math.imul(h ^ ch.charCodeAt(0), 3432918353), h = (h << 13) | (h >>> 19);
+  return () => {
+    h = (h + 0x6d2b79f5) | 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const shuffle = (list, rand = Math.random) => list.map((x) => [rand(), x]).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+
+function multipleChoice(id, right, own, all) {
+  const rand = seeded(id);
+  let answer = right.trim().replace(/\.$/, ""), wrong;
+  const number = answer.match(NUMERIC);
+  if (/^(yes|no)$/i.test(answer)) wrong = [/^yes$/i.test(answer) ? "No" : "Yes"];
+  else if (number) {
+    const value = parseNumber(number[1]), places = (number[1].split(".")[1] || "").length;
+    const show = (x) => (x < 0 ? "−" : "") + Math.abs(x).toFixed(places) + number[2];
+    answer = show(value);
+    wrong = shuffle([...new Set([value * 2, value / 2, -value, value + 1, value - 1, value * 10, value / 10, value + 2, value * 1.5].map(show))]
+      .filter((s) => s !== answer), rand).slice(0, 3);
+  } else {
+    const seen = new Set([answer.toLowerCase()]);
+    const pick = (pool) => pool.map((a) => a.trim().replace(/\.$/, ""))
+      .filter((a) => !NUMERIC.test(a) && !/^(yes|no)$/i.test(a) && !seen.has(a.toLowerCase()) && seen.add(a.toLowerCase()))
+      .sort((a, b) => Math.abs(a.length - answer.length) - Math.abs(b.length - answer.length));
+    const near = pick(own);
+    wrong = shuffle((near.length >= 3 ? near : [...near, ...pick(all)]).slice(0, 6), rand).slice(0, 3);
+  }
+  const choices = shuffle([answer, ...wrong], rand);
+  return { choices, answer: choices.indexOf(answer) };
+}
+
+// "−2, since 4⁻² = 1/16." → "−2": the option stays short and the reason shows after answering.
+const shortAnswer = (a) => (a.match(/^(.+?)(?:[,;]\s+(?:since|because|as|so)\b|\.\s)/) || [, a])[1];
+
+function answerPool(course, unit) {
+  course.answerPool ??= new Map([...course.units, ...course.revision].map((u) => [u,
+    [...u.lessons.flatMap(quickChecks).map((c) => shortAnswer(c.a)), ...u.quiz.questions.filter((q) => q.kind !== "choice").map(answerOf)]]));
+  return [course.answerPool.get(unit), [...course.answerPool.values()].flat()];
+}
+
+// A quick check ({ id, q, a }) or a quiz question, as { id, prompt, choices, answer, why }.
+function asChoice(course, unit, source) {
+  if (source.kind === "choice") return { id: source.id, prompt: source.prompt, choices: source.choices, answer: source.answer, why: source.explanation };
+  const quiz = Boolean(source.kind);
+  const right = quiz ? answerOf(source) : shortAnswer(source.a);
+  const why = quiz ? source.explanation : right !== source.a ? source.a : "";
+  return { id: source.id, prompt: quiz ? source.prompt : source.q, why, ...multipleChoice(source.id, right, ...answerPool(course, unit)) };
+}
+
+const tiles = (card, choice, asking, attr) => `<div class="tiles">${card.choices.map((c, i) => `<button type="button"
+  class="tile ${!asking && i === card.answer ? "is-answer" : ""} ${!asking && i === choice && i !== card.answer ? "is-wrong" : ""}"
+  data-${attr}="choose" data-value="${i}" aria-pressed="${choice === i}" ${asking ? "" : "disabled"}>${c.includes("\n") ? `<pre><code>${esc(c)}</code></pre>` : inline(c)}</button>`).join("")}</div>`;
+
+function answerBar(card, choice, correct, attr) {
+  if (correct === undefined) return `<div class="play-bar"><button type="button" class="primary" data-${attr}="check" ${choice === undefined ? "disabled" : ""}>Check</button></div>`;
+  const answer = card.choices[card.answer];
+  return `<div class="play-bar ${correct ? "right" : "wrong"}" role="status">
+    <p class="verdict">${correct ? "Nice one" : "Not quite"}</p>
+    ${correct ? "" : `<div>Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}</div>`}
+    ${card.why ? `<div class="why">${markdown(card.why)}</div>` : ""}
+    <button type="button" class="primary" data-${attr}="continue">Continue</button></div>`;
+}
+
+function buildCards({ course, unit, lesson }) {
   const cards = [];
   for (const s of quickSections(lesson.quick)) {
     const notes = s.parts.filter((p) => !p.includes("Answer:"));
@@ -478,22 +568,11 @@ function buildCards({ unit, lesson }) {
     else if (/^key ideas$/i.test(s.title)) notes.forEach((p, n) => cards.push({ type: "idea", title: `Key idea ${n + 1} of ${notes.length}`, md: p }));
     else if (notes.length) cards.push({ type: "idea", title: /^quick check$/i.test(s.title) ? "Remember" : s.title, md: notes.join("\n\n") });
   }
-  for (const check of quickChecks(lesson)) cards.push({ type: "check", ...check });
+  for (const check of quickChecks(lesson)) cards.push({ type: "mc", eyebrow: "Quick check", ...asChoice(course, unit, check) });
   const questions = unit.quiz.questions, k = unit.lessons.indexOf(lesson);
-  if (questions.length) [...new Set([(2 * k) % questions.length, (2 * k + 1) % questions.length])].forEach((j) => cards.push({ type: "quiz", q: questions[j] }));
+  if (questions.length) [...new Set([(2 * k) % questions.length, (2 * k + 1) % questions.length])]
+    .forEach((j) => cards.push({ type: "mc", eyebrow: "Practice question", ...asChoice(course, unit, questions[j]) }));
   return cards;
-}
-
-// Short answers ("3", "13 cm", "No") are marked automatically; longer ones are self-marked after a reveal.
-function autoMark(answer, typed) {
-  const a = answer.replace(/\.$/, "").trim();
-  const squash = (s) => s.replace(/\s+/g, "").replace(/−/g, "-").toLowerCase();
-  if (typed.trim() && squash(typed.replace(/\.$/, "")) === squash(a)) return true;
-  const yesNo = a.match(/^(yes|no)\b/i);
-  if (yesNo) return typed.trim().toLowerCase().startsWith(yesNo[1].toLowerCase());
-  if (!/^[-−+]?\d[\d,]*(\.\d+)?\s*[a-zA-Zµ°%²³/]*(\s[a-zA-Z²³/]+)?$/.test(a)) return null;
-  const value = parseNumber(a), got = parseNumber(typed), places = (a.match(/\.(\d+)/) || ["", ""])[1].length;
-  return got !== null && Math.abs(got - value) <= (places ? 0.5 * 10 ** -places : 1e-9) + 1e-9;
 }
 
 let player = null;
@@ -503,46 +582,21 @@ function playerPage(found) {
   const { course, index, lesson } = found;
   crumbs.innerHTML = `<a href="#/">Courses</a> / <a href="#/c/${course.id}">${esc(course.subjectName)}</a> / ${unitName(index)}`;
   if (!unlocked(course, index)) return lockedPage(course);
-  if (!player || player.id !== lesson.id) player = { id: lesson.id, cards: buildCards(found), i: 0, phase: "ask", xp: 0 };
+  if (!player || player.id !== lesson.id) player = { id: lesson.id, cards: buildCards(found), i: 0, xp: 0 };
   const top = `<div class="player-top">
       <a class="close" href="#/c/${course.id}" aria-label="Close lesson">${icon("back")}</a>
       ${meter(Math.round((player.i / player.cards.length) * 100), "Lesson progress")}
       <button type="button" class="link" data-mode="full">Full lesson</button></div>`;
   const card = player.cards[player.i];
   if (!card) return `<div class="player" ${style(course)}>${top}${finishCard(found)}</div>`;
-  return `<div class="player" ${style(course)}>${top}<div class="play-card">${cardBody(card)}</div>${playBar(card)}</div>`;
-}
-
-function cardBody(card) {
-  if (card.type === "idea") return `<p class="eyebrow">${esc(card.title)}</p><div class="big">${markdown(card.md)}</div>`;
-  if (card.type === "steps") return `<p class="eyebrow">${esc(card.title)}</p><ol class="steps big">
-    ${card.parts.slice(0, card.shown).map((p) => `<li>${inline(p)}</li>`).join("")}</ol>`;
-  const asking = player.phase === "ask";
-  if (card.type === "check") return `<p class="eyebrow">Quick check</p><div class="big">${markdown(card.q)}</div>
-    <input id="play-input" type="text" autocomplete="off" aria-label="Your answer" placeholder="Type your answer" value="${esc(player.typed || "")}" ${asking ? "" : "disabled"}>`;
-  const q = card.q;
-  const field = q.kind === "choice"
-    ? `<div class="tiles">${q.choices.map((c, i) => `<button type="button" class="tile ${!asking && i === q.answer ? "is-answer" : ""}" data-play="choose" data-value="${i}"
-        aria-pressed="${player.choice === i}" ${asking ? "" : "disabled"}>${c.includes("\n") ? `<pre><code>${esc(c)}</code></pre>` : inline(c)}</button>`).join("")}</div>`
-    : `<input id="play-input" type="text" autocomplete="off" aria-label="Your answer" placeholder="Type your answer${q.unit ? ` (${esc(q.unit)})` : ""}" value="${esc(player.typed || "")}" ${asking ? "" : "disabled"}>`;
-  return `<p class="eyebrow">Practice question</p><div class="big">${markdown(q.prompt)}</div>${field}`;
-}
-
-function playBar(card) {
-  if (card.type === "steps" && card.shown < card.parts.length) return `<div class="play-bar"><button type="button" class="primary" data-play="step">Next step</button></div>`;
-  if (card.type === "idea" || card.type === "steps") return `<div class="play-bar"><button type="button" class="primary" data-play="continue">Continue</button></div>`;
-  if (player.phase === "ask") {
-    const ready = card.type === "check" || card.q.kind !== "choice" || player.choice !== undefined;
-    return `<div class="play-bar"><button type="button" class="primary" data-play="check" ${ready ? "" : "disabled"}>${card.type === "check" ? "Check" : "Check answer"}</button></div>`;
-  }
-  const answer = card.type === "check" ? card.a : answerOf(card.q);
-  const why = card.type === "quiz" ? `<div class="why">${markdown(card.q.explanation)}</div>` : "";
-  if (player.correct === null) return `<div class="play-bar reveal"><p class="verdict">Answer</p><div>${markdown(answer)}</div>
-    <div class="self"><button type="button" data-play="self" data-value="no">Not quite</button><button type="button" class="primary" data-play="self" data-value="yes">I got it</button></div></div>`;
-  return `<div class="play-bar ${player.correct ? "right" : "wrong"}" role="status">
-    <p class="verdict">${player.correct ? "Nice one" : "Not quite"}</p>
-    ${player.correct ? "" : `<div>Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}</div>`}${why}
-    <button type="button" class="primary" data-play="continue">Continue</button></div>`;
+  if (card.type === "mc") return `<div class="player" ${style(course)}>${top}<div class="play-card"><p class="eyebrow">${card.eyebrow}</p>
+    <div class="big">${markdown(card.prompt)}</div>${tiles(card, player.choice, player.correct === undefined, "play")}</div>
+    ${answerBar(card, player.choice, player.correct, "play")}</div>`;
+  const more = card.type === "steps" && card.shown < card.parts.length;
+  const body = card.type === "idea" ? `<div class="big">${markdown(card.md)}</div>`
+    : `<ol class="steps big">${card.parts.slice(0, card.shown).map((p) => `<li>${inline(p)}</li>`).join("")}</ol>`;
+  return `<div class="player" ${style(course)}>${top}<div class="play-card"><p class="eyebrow">${esc(card.title)}</p>${body}</div>
+    <div class="play-bar"><button type="button" class="primary" data-play="${more ? "step" : "continue"}">${more ? "Next step" : "Continue"}</button></div></div>`;
 }
 
 function finishCard({ course, lesson }) {
@@ -555,21 +609,13 @@ function finishCard({ course, lesson }) {
 
 function playAction(action, value) {
   const card = player.cards[player.i];
-  const input = document.getElementById("play-input");
-  if (input) player.typed = input.value;
   if (action === "step") card.shown++;
   else if (action === "choose") player.choice = Number(value);
-  else if (action === "check") {
-    if (card.type === "quiz") player.correct = isCorrect(card.q, card.q.kind === "choice" ? player.choice : player.typed);
-    else player.correct = autoMark(card.a, player.typed || "");
-    player.phase = "feedback";
-  } else if (action === "self" || action === "continue") {
-    if (action === "self") player.correct = value === "yes";
-    if (player.phase === "feedback") {
-      if (player.correct) player.xp += 10;
-      else if (!card.retry) player.cards.push({ ...card, retry: true });  // missed ones come back once at the end
-    }
-    Object.assign(player, { i: player.i + 1, phase: "ask", choice: undefined, correct: undefined, typed: "" });
+  else if (action === "check") player.correct = player.choice === card.answer;
+  else if (action === "continue") {
+    if (player.correct) player.xp += 10;
+    else if (player.correct === false && !card.retry) player.cards.push({ ...card, retry: true });  // a miss comes back once at the end
+    Object.assign(player, { i: player.i + 1, choice: undefined, correct: undefined });
     if (player.i === player.cards.length) {
       const lesson = find(player.id).lesson;
       if (!isDone(lesson)) progress.done[lesson.id] = new Date().toISOString();
@@ -579,13 +625,59 @@ function playAction(action, value) {
   }
   render();
   document.querySelector(".play-bar .primary:not(:disabled)")?.focus({ preventScroll: true });
-  if (action === "continue" || action === "step") document.getElementById("play-input")?.focus({ preventScroll: true });
 }
 
-// Days in a row (ending today or yesterday) with a lesson done or a quiz taken.
+// ---------------------------------------------------------------- endless mode
+
+let endless = null;
+function endlessPage(key) {
+  const courses = key === "all" ? COURSES : COURSES.filter((c) => c.id === key);
+  if (!courses.length) return home();
+  crumbs.innerHTML = `<a href="#/">Courses</a> / Endless · ${key === "all" ? "All subjects" : esc(courses[0].subjectName)}`;
+  if (!endless || endless.key !== key) {
+    // Questions from every unit you've opened (and Revision), in a shuffled bag that refills when empty.
+    const pool = courses.flatMap((course) => [...course.units.entries(), ...course.revision.map((u) => [-1, u])]
+      .filter(([index]) => unlocked(course, index))
+      .flatMap(([, unit]) => [...unit.lessons.flatMap(quickChecks), ...unit.quiz.questions].map((source) => ({ course, unit, source }))));
+    endless = { key, pool, bag: [], score: 0, run: 0 };
+  }
+  if (!endless.card) {
+    if (!endless.bag.length) endless.bag = shuffle(endless.pool);
+    const { course, unit, source } = endless.bag.pop();
+    Object.assign(endless, { course, unit, card: asChoice(course, unit, source), choice: undefined, correct: undefined });
+  }
+  const { card, course, unit } = endless;
+  const best = progress.best[key] || { score: 0, run: 0 };
+  return `<div class="player" ${style(course)}>
+    <div class="player-top endless-top">
+      <a class="close" href="#/" aria-label="Stop endless mode">${icon("back")}</a>
+      <span class="stat"><strong class="num">${endless.score}</strong> score</span>
+      <span class="stat"><strong class="num">${endless.run}</strong> in a row</span></div>
+    <p class="note endless-best">Best score <span class="num">${best.score}</span> · Longest run <span class="num">${best.run}</span> · <span class="num">${streak()}</span>-day streak</p>
+    <div class="play-card"><p class="eyebrow">${esc(key === "all" ? course.subjectName : unit.title)}</p>
+      <div class="big">${markdown(card.prompt)}</div>${tiles(card, endless.choice, endless.correct === undefined, "endless")}</div>
+    ${answerBar(card, endless.choice, endless.correct, "endless")}</div>`;
+}
+function endlessAction(action, value) {
+  if (action === "choose") endless.choice = Number(value);
+  else if (action === "check") {
+    endless.correct = endless.choice === endless.card.answer;
+    endless.score += endless.correct ? 1 : 0;
+    endless.run = endless.correct ? endless.run + 1 : 0;
+    const best = progress.best[endless.key] || { score: 0, run: 0 };
+    progress.best[endless.key] = { score: Math.max(best.score, endless.score), run: Math.max(best.run, endless.run) };
+    if (endless.correct) progress.xp += 5;
+    save();
+  } else if (action === "continue") endless.card = null;
+  render();
+  document.querySelector(".play-bar .primary:not(:disabled)")?.focus({ preventScroll: true });
+  if (action === "continue") window.scrollTo(0, 0);
+}
+
+// Days in a row (ending today or yesterday) with any studying: lessons, quizzes, flashcards or endless.
 function streak() {
   const day = (iso) => new Date(iso).toLocaleDateString("en-CA");
-  const days = new Set([...Object.values(progress.done), ...progress.attempts.map((a) => a.date)].map(day));
+  const days = new Set([...Object.keys(progress.days), ...[...Object.values(progress.done), ...progress.attempts.map((a) => a.date)].map(day)]);
   const d = new Date();
   if (!days.has(day(d))) d.setDate(d.getDate() - 1);
   let n = 0;
@@ -726,6 +818,8 @@ function render() {
       if (render.lastQuiz !== id) { responses = {}; marked = null; render.lastQuiz = id; }
       html = quizPage(found);
     } else html = home();
+  } else if (kind === "e") {
+    html = endlessPage(id);
   } else if (kind === "f") {
     const course = COURSES.find((c) => c.id === id);
     html = course ? deckPage(course) : home();
@@ -739,6 +833,7 @@ function render() {
   if (kind !== "q") render.lastQuiz = null;
   if (kind !== "l") player = null;
   if (kind !== "f") deck = null;
+  if (kind !== "e") endless = null;
   app.innerHTML = html;
   const side = app.querySelector("[data-side]");
   if (side && window.matchMedia("(min-width: 861px)").matches) side.open = true;
@@ -757,6 +852,8 @@ app.addEventListener("click", (event) => {
   }
   const play = event.target.closest("[data-play]");
   if (play) { playAction(play.dataset.play, play.dataset.value); return; }
+  const more = event.target.closest("[data-endless]");
+  if (more) { endlessAction(more.dataset.endless, more.dataset.value); return; }
   const flash = event.target.closest("[data-card]");
   if (flash) { cardAction(flash.dataset.card); return; }
   const tryIt = event.target.closest(".try");
@@ -789,7 +886,7 @@ app.addEventListener("click", (event) => {
   if (event.target.id === "restore") {
     try {
       const restored = JSON.parse(document.getElementById("backup").value);
-      progress = { done: restored.done || {}, attempts: restored.attempts || [], xp: restored.xp || 0, known: restored.known || {} };
+      progress = { done: restored.done || {}, attempts: restored.attempts || [], xp: restored.xp || 0, known: restored.known || {}, best: restored.best || {}, days: restored.days || {} };
       save();
       location.hash = "#/";
     } catch {
@@ -806,11 +903,6 @@ function setDock(open) {
 
 let escaped = false;
 app.addEventListener("keydown", (event) => {
-  if (event.target.id === "play-input" && event.key === "Enter") {
-    event.preventDefault();
-    document.querySelector(".play-bar .primary:not(:disabled)")?.click();
-    return;
-  }
   if (event.target.id !== "code") return;
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runCode(); return; }
   if (event.key === "Escape") { escaped = true; return; }
