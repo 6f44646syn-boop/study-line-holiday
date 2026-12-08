@@ -633,18 +633,59 @@ function answerBar(card, choice, correct, attr) {
     <button type="button" class="primary" data-${attr}="continue">Continue</button></div>`;
 }
 
-function buildCards({ course, unit, lesson }) {
+// Teaching cards from the full lesson: each explanation paragraph is a card, each worked example is shown a step at a time.
+// Practice, answers and lab-sheet sections are left for the full lesson.
+const NOT_TEACHING = /^(paper practice|practice.*|notebook practice|answers|try it)$/i;
+function teachCards(body = "") {
   const cards = [];
-  for (const s of quickSections(lesson.quick)) {
+  for (const section of ("### \n" + body).split(/^###[ \t]*/m).slice(1)) {
+    const [head, ...rest] = section.split("\n");
+    const paras = rest.join("\n").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    let title = head.trim();
+    if (!title && /^\*\*[^*]+\*\*$/.test(paras[0] || "")) title = paras.shift().slice(2, -2);
+    if (!paras.length || NOT_TEACHING.test(title)) continue;
+    if (/^worked example/i.test(title)) {
+      const parts = paras.flatMap((p) => p.split("\n")).map((l) => l.replace(/^\s*(?:\d+\.|[-*])\s+/, "").trim()).filter(Boolean);
+      cards.push({ type: "steps", title, parts, shown: 1 });
+    } else paras.forEach((p, n) => cards.push({ type: "idea", title: (title || "Learn") + (paras.length > 1 ? ` (${n + 1}/${paras.length})` : ""), md: p }));
+  }
+  return cards;
+}
+
+// Each quiz question belongs to the lesson it shares the most distinctive words with (words every lesson uses don't count).
+const STOP = new Set("about after also and are because been before being between both but can could does each from have into its more most must only other over same should since some such than that the their them then there these they this those through under using very what when where which while will with would your answer".split(" "));
+const words = (t) => new Set((String(t).toLowerCase().match(/[a-z]{4,}/g) || []).filter((w) => !STOP.has(w)).map((w) => w.replace(/(?:es|s)$/, "")));
+function relatedQuestions(unit, lesson) {
+  unit.questionHome ??= (() => {
+    const bags = unit.lessons.map((l) => words(`${l.title} ${l.title} ${l.quick || ""} ${l.body || ""}`));
+    const weight = (w) => Math.log((bags.length + 1) / (bags.filter((b) => b.has(w)).length + 0.5));
+    return unit.quiz.questions.map((q) => {
+      const ws = [...words(`${q.prompt} ${q.explanation || ""} ${(q.choices || []).join(" ")}`)];
+      const scores = bags.map((b) => ws.filter((w) => b.has(w)).reduce((t, w) => t + weight(w), 0));
+      return { q, scores, home: scores.indexOf(Math.max(...scores)) };
+    });
+  })();
+  const k = unit.lessons.indexOf(lesson);
+  const own = unit.questionHome.filter((x) => x.home === k).sort((a, b) => b.scores[k] - a.scores[k]);
+  const best = own.length ? own : [...unit.questionHome].sort((a, b) => b.scores[k] - a.scores[k]).slice(0, 1);
+  return best.slice(0, 2).map((x) => x.q);
+}
+
+function buildCards({ course, unit, lesson }) {
+  const cards = [], quick = quickSections(lesson.quick);
+  const teach = lesson.kind === "learn" ? teachCards(lesson.body) : [];
+  if (teach.length) {
+    cards.push(...teach);
+    const recap = quick.filter((s) => /^key (ideas|steps)$/i.test(s.title)).flatMap((s) => s.parts);
+    if (recap.length) cards.push({ type: "idea", title: "Recap", md: recap.map((p) => `- ${p}`).join("\n") });
+  } else for (const s of quick) {
     const notes = s.parts.filter((p) => !p.includes("Answer:"));
     if (/^(example|key steps)$/i.test(s.title) && notes.length) cards.push({ type: "steps", title: s.title, parts: notes, shown: 1 });
     else if (/^key ideas$/i.test(s.title)) notes.forEach((p, n) => cards.push({ type: "idea", title: `Key idea ${n + 1} of ${notes.length}`, md: p }));
     else if (notes.length) cards.push({ type: "idea", title: /^quick check$/i.test(s.title) ? "Remember" : s.title, md: notes.join("\n\n") });
   }
   for (const check of quickChecks(lesson)) cards.push({ type: "mc", eyebrow: "Quick check", ...asChoice(course, unit, check) });
-  const questions = unit.quiz.questions, k = unit.lessons.indexOf(lesson);
-  if (questions.length) [...new Set([(2 * k) % questions.length, (2 * k + 1) % questions.length])]
-    .forEach((j) => cards.push({ type: "mc", eyebrow: "Practice question", ...asChoice(course, unit, questions[j]) }));
+  for (const q of relatedQuestions(unit, lesson)) cards.push({ type: "mc", eyebrow: "Practice question", ...asChoice(course, unit, q) });
   return cards;
 }
 
