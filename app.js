@@ -57,7 +57,7 @@ async function github(path, token, options = {}) {
   const response = await fetch("https://api.github.com" + path, { ...options, cache: "no-store",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" } });
   if (response.status === 401) throw new Error("GitHub didn't accept the key. It may have expired: make a new one and paste it in again.");
-  if (!response.ok) throw new Error(`GitHub answered ${response.status}. Try again later.`);
+  if (!response.ok) throw Object.assign(new Error(`GitHub answered ${response.status}. Try again later.`), { status: response.status });
   return response.json();
 }
 
@@ -66,12 +66,14 @@ async function sync() {
   if (!config) return;
   if (sync.busy) { sync.again = true; return; }
   sync.busy = true;
+  const current = () => syncConfig()?.token === config.token;  // false once sync is turned off or the key changes
   try {
     if (!config.gist) {
       const mine = await github("/gists?per_page=100", config.token);
       config.gist = mine.find((g) => g.description === GIST_NAME)?.id
         || (await github("/gists", config.token, { method: "POST",
           body: JSON.stringify({ description: GIST_NAME, public: false, files: { [GIST_FILE]: { content: JSON.stringify(progress) } } }) })).id;
+      if (!current()) return;
       localStorage.setItem(SYNC_KEY, JSON.stringify(config));
     }
     const gist = await github(`/gists/${config.gist}`, config.token);
@@ -89,6 +91,8 @@ async function sync() {
     if (changed && !/^#\/([lqef]\/|backup)/.test(location.hash)) render();
     showSync();
   } catch (error) {
+    // The gist was deleted: the next sync finds or makes another.
+    if (error.status === 404 && config.gist && current()) localStorage.setItem(SYNC_KEY, JSON.stringify({ token: config.token }));
     syncStatus = error.message;
     showSync();
   } finally {
