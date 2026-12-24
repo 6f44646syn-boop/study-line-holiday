@@ -28,6 +28,8 @@ function save() {
   clearTimeout(save.timer);
   save.timer = setTimeout(sync, 2000);
 }
+// Another tab saved: take its progress, so this tab's next save doesn't undo it.
+window.addEventListener("storage", (event) => { if (event.key === STORE_KEY) progress = loadProgress(); });
 
 // Two devices' progress combined: anything done on either counts.
 // shortcut: un-marking a lesson or forgetting a flashcard comes back from the other device; needs deletion records if that matters.
