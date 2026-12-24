@@ -28,6 +28,8 @@ function save() {
   clearTimeout(save.timer);
   save.timer = setTimeout(sync, 2000);
 }
+// Another tab saved: take its progress, so this tab's next save doesn't undo it.
+window.addEventListener("storage", (event) => { if (event.key === STORE_KEY) progress = loadProgress(); });
 
 // Two devices' progress combined: anything done on either counts.
 // shortcut: un-marking a lesson or forgetting a flashcard comes back from the other device; needs deletion records if that matters.
@@ -55,7 +57,7 @@ async function github(path, token, options = {}) {
   const response = await fetch("https://api.github.com" + path, { ...options, cache: "no-store",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" } });
   if (response.status === 401) throw new Error("GitHub didn't accept the key. It may have expired: make a new one and paste it in again.");
-  if (!response.ok) throw new Error(`GitHub answered ${response.status}. Try again later.`);
+  if (!response.ok) throw Object.assign(new Error(`GitHub answered ${response.status}. Try again later.`), { status: response.status });
   return response.json();
 }
 
@@ -64,12 +66,14 @@ async function sync() {
   if (!config) return;
   if (sync.busy) { sync.again = true; return; }
   sync.busy = true;
+  const current = () => syncConfig()?.token === config.token;  // false once sync is turned off or the key changes
   try {
     if (!config.gist) {
       const mine = await github("/gists?per_page=100", config.token);
       config.gist = mine.find((g) => g.description === GIST_NAME)?.id
         || (await github("/gists", config.token, { method: "POST",
           body: JSON.stringify({ description: GIST_NAME, public: false, files: { [GIST_FILE]: { content: JSON.stringify(progress) } } }) })).id;
+      if (!current()) return;
       localStorage.setItem(SYNC_KEY, JSON.stringify(config));
     }
     const gist = await github(`/gists/${config.gist}`, config.token);
@@ -84,14 +88,23 @@ async function sync() {
     localStorage.setItem(STORE_KEY, JSON.stringify(progress));
     syncStatus = `Synced at ${new Date().toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}.`;
     // Don't redraw mid-lesson, quiz, flashcards or endless round; the new numbers show on the next page.
-    if ((changed && !/^#\/[lqef]\//.test(location.hash)) || location.hash === "#/backup") render();
+    if (changed && !/^#\/([lqef]\/|backup)/.test(location.hash)) render();
+    showSync();
   } catch (error) {
+    // The gist was deleted: the next sync finds or makes another.
+    if (error.status === 404 && config.gist && current()) localStorage.setItem(SYNC_KEY, JSON.stringify({ token: config.token }));
     syncStatus = error.message;
-    if (location.hash === "#/backup") render();
+    showSync();
   } finally {
     sync.busy = false;
     if (sync.again) { sync.again = false; sync(); }
   }
+}
+// Updates the Sync page in place, leaving alone anything typed or pasted into it.
+function showSync() {
+  const status = document.getElementById("sync-status"), box = document.getElementById("backup");
+  if (status) status.textContent = syncStatus;
+  if (box && box.value === box.defaultValue) box.value = box.defaultValue = JSON.stringify(progress);
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sync(); });
 
@@ -263,7 +276,8 @@ const ICONS = {
   back: '<path d="M19 12H6M11 7l-5 5 5 5"/>',
   list: '<path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/>',
 };
-const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+const icon = (name, label) => `<svg class="icon" viewBox="0 0 24 24" ${label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"'}>${ICONS[name]}</svg>`;
+const tick = (name) => `<span class="tick ${name === "done" ? "done" : ""}">${icon(name, { done: "Done", lock: "Locked" }[name])}</span>`;
 const KIND_LABELS = { learn: "Learn", practice: "Practice", project: "Project", review: "Review", lab: "Hands-on" };
 const kindLabel = (kind) => KIND_LABELS[kind] || kind;
 const kindTag = (kind) => kind === "lab" ? `<span class="tag">Hands-on</span>` : `<span>${kindLabel(kind)}</span>`;
@@ -310,7 +324,7 @@ function overviewPage() {
     const mark = !open ? "lock" : passed(unit.quiz) ? "done" : "todo";
     const minutes = unit.quiz.minutes + unit.lessons.reduce((t, l) => t + l.minutes, 0);
     return `<li><a href="${open ? `#/l/${unit.lessons[0].id}` : `#/c/${course.id}`}">
-      <span class="tick ${mark === "done" ? "done" : ""}">${icon(mark)}</span>
+      ${tick(mark)}
       <span class="title">${index < 0 ? "" : `${index + 1}. `}${esc(unit.title)}</span>
       <span class="num">${hours(minutes)} h</span></a></li>`;
   };
@@ -367,11 +381,11 @@ function unitSection(course, unit, index) {
     </header>
     <ul class="rows">
       ${unit.lessons.map((l) => row(`#/l/${l.id}`, `
-        <span class="tick ${isDone(l) ? "done" : ""}">${icon(isDone(l) ? "done" : "todo")}</span>
+        ${tick(isDone(l) ? "done" : "todo")}
         <span class="title">${esc(l.title)}</span>
         <span class="kind">${kindTag(l.kind)}<span class="num">${l.minutes} min</span></span>`)).join("")}
       ${row(`#/q/${unit.quiz.id}`, `
-        <span class="tick ${passed(unit.quiz) ? "done" : ""}">${icon(passed(unit.quiz) ? "done" : "quiz")}</span>
+        ${tick(passed(unit.quiz) ? "done" : "quiz")}
         <span class="title">Unit quiz</span>
         <span class="kind"><span class="num">${best === null ? `${unit.quiz.questions.length} questions` : `Best ${best}%`}</span></span>`)}
     </ul></section>`;
@@ -385,14 +399,14 @@ function sidebar(course, hereID) {
     const label = index < 0 ? `Revision: ${esc(unit.title)}` : `${unitName(index)}: ${esc(unit.title)}`;
     if (unit !== current[1]) {
       return unlocked(course, index)
-        ? `<li class="unit-link"><a href="#/l/${unit.lessons[0].id}"><span class="tick ${passed(unit.quiz) ? "done" : ""}">${icon(passed(unit.quiz) ? "done" : "todo")}</span>${label}</a></li>`
-        : `<li class="unit-link locked"><span><span class="tick">${icon("lock")}</span>${label}</span></li>`;
+        ? `<li class="unit-link"><a href="#/l/${unit.lessons[0].id}">${tick(passed(unit.quiz) ? "done" : "todo")}${label}</a></li>`
+        : `<li class="unit-link locked"><span>${tick("lock")}${label}</span></li>`;
     }
     return `<li class="unit-current"><p>${label}</p><ol>
       ${unit.lessons.map((l) => `<li><a href="#/l/${l.id}" ${l.id === hereID ? 'aria-current="page"' : ""}>
-        <span class="tick ${isDone(l) ? "done" : ""}">${icon(isDone(l) ? "done" : "todo")}</span>${esc(l.title)}</a></li>`).join("")}
+        ${tick(isDone(l) ? "done" : "todo")}${esc(l.title)}</a></li>`).join("")}
       <li><a href="#/q/${unit.quiz.id}" ${unit.quiz.id === hereID ? 'aria-current="page"' : ""}>
-        <span class="tick ${passed(unit.quiz) ? "done" : ""}">${icon(passed(unit.quiz) ? "done" : "quiz")}</span>Unit quiz</a></li>
+        ${tick(passed(unit.quiz) ? "done" : "quiz")}Unit quiz</a></li>
     </ol></li>`;
   };
   const main = units.filter(([index]) => index >= 0), revision = units.filter(([index]) => index < 0);
@@ -434,24 +448,27 @@ function lessonPage({ course, unit, index, lesson }) {
 // Python runs in the browser with Pyodide, downloaded on the first Run.
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.28.0/full/";
 let python = null;
+const scratchCode = new Map();
 function dockOpen() {
   const saved = localStorage.getItem("studyline-dock");
   return saved ? saved === "open" : window.matchMedia("(min-width: 861px)").matches;
 }
 function dock(lesson) {
   const open = dockOpen();
+  const scratch = scratchCode.get(lesson.id);
   return `<section class="dock" data-open="${open}" aria-label="Python terminal">
     <div class="dock-bar">
       <button type="button" id="dock-toggle" aria-expanded="${open}" aria-controls="dock-body">Python terminal</button>
       <span id="run-status" class="note" role="status"></span>
       <span class="spacer"></span>
+      <button type="button" id="return-draft" ${scratch === undefined ? "hidden" : ""}>Return to draft</button>
       <button type="button" id="clear-output">Clear</button>
       <button type="button" id="run" class="primary" title="Ctrl+Enter">Run</button>
     </div>
     <div class="dock-body" id="dock-body">
       <textarea id="code" data-lesson="${lesson.id}" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code"
-        placeholder="# Write Python here, or press Try it on any code in the lesson.&#10;# Ctrl+Enter runs it. Tab indents; press Esc first to Tab out.">${esc(localStorage.getItem("studyline-code:" + lesson.id) || "")}</textarea>
-      <pre id="output" aria-label="Output" tabindex="0"></pre>
+        placeholder="# Write Python here, or press Try it on any code in the lesson.&#10;# Ctrl+Enter runs it. Tab indents; press Esc first to Tab out.">${esc(scratch ?? localStorage.getItem("studyline-code:" + lesson.id) ?? "")}</textarea>
+      <pre id="output" role="log" aria-label="Output" tabindex="0"></pre>
     </div>
   </section>`;
 }
@@ -616,7 +633,7 @@ function asChoice(course, unit, source) {
   const quiz = Boolean(source.kind);
   const right = quiz ? answerOf(source) : shortAnswer(source.a);
   const why = quiz ? source.explanation : right !== source.a ? source.a : "";
-  return { id: source.id, prompt: quiz ? source.prompt : source.q, why, ...multipleChoice(source.id, right, ...answerPool(course, unit)) };
+  return { id: source.id, prompt: quiz ? source.prompt : source.q, why, ...multipleChoice(source.id, right, ...answerPool(course, unit).map((pool) => pool.filter((a) => !isCorrect(source, a)))) };
 }
 
 const tiles = (card, choice, asking, attr) => `<div class="tiles">${card.choices.map((c, i) => `<button type="button"
@@ -627,10 +644,10 @@ function answerBar(card, choice, correct, attr) {
   if (correct === undefined) return `<div class="play-bar"><button type="button" class="primary" data-${attr}="check" ${choice === undefined ? "disabled" : ""}>Check</button></div>`;
   const answer = card.choices[card.answer];
   return `<div class="play-bar ${correct ? "right" : "wrong"}" role="status">
-    <p class="verdict">${correct ? "Nice one" : "Not quite"}</p>
-    ${correct ? "" : `<div>Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}</div>`}
+    <p class="verdict" id="verdict">${correct ? "Nice one" : "Not quite"}</p>
+    ${correct ? "" : `<div id="right-answer">Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}</div>`}
     ${card.why ? `<div class="why">${markdown(card.why)}</div>` : ""}
-    <button type="button" class="primary" data-${attr}="continue">Continue</button></div>`;
+    <button type="button" class="primary" data-${attr}="continue" aria-describedby="verdict right-answer">Continue</button></div>`;
 }
 
 // Teaching cards from the full lesson: each explanation paragraph is a card, each worked example is shown a step at a time.
@@ -829,10 +846,10 @@ function deckPage(course) {
     <div class="player-top">${meter(Math.round((deck.i / deck.cards.length) * 100), "Round progress")}<span class="num note">${deck.i + 1} / ${deck.cards.length}</span></div>
     <div class="flashcard ${deck.flipped ? "flipped" : ""}" data-card="flip" aria-live="polite">
       <p class="eyebrow">${deck.flipped ? "Answer" : esc(card.unit)}</p>
-      <div class="big">${deck.flipped ? markdown(card.back) + (card.more ? `<div class="why">${markdown(card.more)}</div>` : "") : markdown(card.front)}</div>
+      <div class="big" id="card-face">${deck.flipped ? markdown(card.back) + (card.more ? `<div class="why">${markdown(card.more)}</div>` : "") : markdown(card.front)}</div>
       ${deck.flipped ? "" : `<p class="hint">Tap the card to flip it</p>`}</div>
     <div class="play-bar">${deck.flipped
-      ? `<div class="self"><button type="button" data-card="again">Still learning</button><button type="button" class="primary" data-card="know">Knew it</button></div>`
+      ? `<div class="self"><button type="button" data-card="again">Still learning</button><button type="button" class="primary" data-card="know" aria-describedby="card-face">Knew it</button></div>`
       : `<button type="button" class="primary" data-card="flip">Show answer</button>`}</div></div>`;
 }
 function cardAction(action) {
@@ -870,7 +887,7 @@ function quizPage({ course, unit, index, quiz }) {
         For number answers you can type things like <code>4.2e-3</code> or <code>4.2 x 10^-3</code>.</p>
       <form id="quiz">${quiz.questions.map((q, n) => questionHTML(q, n, quiz.questions.length)).join("")}
         <div class="actions">
-          ${marked ? `<span class="score">${marked.score} / ${quiz.questions.length} (${marked.percent}%)</span>
+          ${marked ? `<span class="score" tabindex="-1">${marked.score} / ${quiz.questions.length} (${marked.percent}%)</span>
             <span>${marked.percent >= quiz.passPercent ? "Passed. The next unit is open." : `You need ${quiz.passPercent}% to pass. Read the explanations, then try again.`}</span>
             <span class="spacer"></span><button type="button" id="retry">Try again</button>
             ${marked.percent >= quiz.passPercent ? nextUnitLink(course, index) : ""}`
@@ -901,7 +918,7 @@ function questionHTML(q, n, total) {
       ${right ? "" : `<br>Answer: ${answer.includes("\n") ? `<pre><code>${esc(answer)}</code></pre>` : inline(answer)}`}
       <div>${markdown(q.explanation)}</div></div>`;
   }
-  return `<div class="question"><div class="num">Question ${n + 1} of ${total}</div>${markdown(q.prompt)}${field}${feedback}</div>`;
+  return `<div class="question" role="group" aria-labelledby="${q.id}-n ${q.id}-prompt"><div class="num" id="${q.id}-n">Question ${n + 1} of ${total}</div><div id="${q.id}-prompt">${markdown(q.prompt)}</div>${field}${feedback}</div>`;
 }
 
 function lockedPage(course) {
@@ -911,7 +928,7 @@ function lockedPage(course) {
 function backupPage() {
   crumbs.innerHTML = `<a href="#/">Courses</a> / Sync`;
   const sync = syncConfig()
-    ? `<p><strong>Sync is on.</strong> <span role="status">${esc(syncStatus || "Syncing…")}</span></p>
+    ? `<p><strong>Sync is on.</strong> <span id="sync-status" role="status">${esc(syncStatus || "Syncing…")}</span></p>
       <div class="actions"><button type="button" id="sync-now" class="primary">Sync now</button><button type="button" id="sync-off">Turn sync off on this device</button></div>`
     : `<ol>
         <li>On github.com, open Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic).</li>
@@ -989,8 +1006,17 @@ app.addEventListener("click", (event) => {
   if (tryIt) {
     const editor = document.getElementById("code");
     editor.value = tryIt.parentElement.querySelector("code").textContent;
-    localStorage.setItem("studyline-code:" + editor.dataset.lesson, editor.value);
+    scratchCode.set(editor.dataset.lesson, editor.value);
+    document.getElementById("return-draft").hidden = false;
     setDock(true);
+    editor.focus();
+    return;
+  }
+  if (event.target.id === "return-draft") {
+    const editor = document.getElementById("code");
+    scratchCode.delete(editor.dataset.lesson);
+    editor.value = localStorage.getItem("studyline-code:" + editor.dataset.lesson) || "";
+    event.target.hidden = true;
     editor.focus();
     return;
   }
@@ -1001,6 +1027,7 @@ app.addEventListener("click", (event) => {
   if (mode) {
     localStorage.setItem("studyline-mode", mode.dataset.mode);
     render();
+    (app.querySelector('.modes [aria-pressed="true"]') || app).focus({ preventScroll: true });
     return;
   }
   const toggle = event.target.closest("[data-toggle]");
@@ -1009,6 +1036,7 @@ app.addEventListener("click", (event) => {
     if (progress.done[id]) delete progress.done[id]; else progress.done[id] = new Date().toISOString();
     save();
     render();
+    app.querySelector("[data-toggle]").focus({ preventScroll: true });
     return;
   }
   if (event.target.id === "retry") { responses = {}; marked = null; render(); window.scrollTo(0, 0); return; }
@@ -1021,11 +1049,13 @@ app.addEventListener("click", (event) => {
     sync();
     return;
   }
-  if (event.target.id === "sync-now") { syncStatus = "Syncing…"; render(); sync(); return; }
+  if (event.target.id === "sync-now") { syncStatus = "Syncing…"; showSync(); sync(); return; }
   if (event.target.id === "sync-off") { localStorage.removeItem(SYNC_KEY); syncStatus = ""; render(); return; }
   if (event.target.id === "restore") {
     try {
-      progress = merge(progress, shape(JSON.parse(document.getElementById("backup").value)));
+      const backup = JSON.parse(document.getElementById("backup").value);
+      if (!backup.done || !Array.isArray(backup.attempts)) throw new Error("Not a backup");
+      progress = merge(progress, shape(backup));
       save();
       location.hash = "#/";
     } catch {
@@ -1042,6 +1072,8 @@ function setDock(open) {
 
 let escaped = false;
 app.addEventListener("keydown", (event) => {
+  // Enter in an answer box would mark the quiz with the rest unanswered.
+  if (event.key === "Enter" && event.target.closest(".answer")) { event.preventDefault(); return; }
   if (event.target.id !== "code") return;
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runCode(); return; }
   if (event.key === "Escape") { escaped = true; return; }
@@ -1055,7 +1087,11 @@ app.addEventListener("keydown", (event) => {
 
 app.addEventListener("input", (event) => {
   const input = event.target;
-  if (input.id === "code") { localStorage.setItem("studyline-code:" + input.dataset.lesson, input.value); return; }
+  if (input.id === "code") {
+    if (scratchCode.has(input.dataset.lesson)) scratchCode.set(input.dataset.lesson, input.value);
+    else localStorage.setItem("studyline-code:" + input.dataset.lesson, input.value);
+    return;
+  }
   if (!input.name) return;
   responses[input.name] = input.type === "radio" ? Number(input.value) : input.value;
 });
@@ -1071,6 +1107,7 @@ app.addEventListener("submit", (event) => {
   progress.attempts.push({ quizID: found.quiz.id, date: new Date().toISOString(), score, total: correct.length, percent });
   save();
   render();
+  app.querySelector(".score").focus();
 });
 
 render();

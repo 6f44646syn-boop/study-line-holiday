@@ -37,6 +37,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.6; font-size: 17px; }
 a { color: var(--accent-ink); text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -98,7 +99,7 @@ h4 { font-size: 17px; margin: 20px 0 6px; }
 .unit header p { margin: 2px 0 0; color: var(--muted); font-size: 15px; }
 .unit .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; white-space: nowrap; padding-top: 2px; }
 .unit.passed .status { color: var(--good); }
-.unit.locked header h2, .unit.locked .rows { opacity: 0.6; }
+.unit.locked header h2, .unit.locked .rows .row { color: var(--muted); }
 .rows { list-style: none; margin: 0; padding: 0; }
 .rows li { border-top: 1px solid var(--line); }
 .rows li:first-child { border-top: 0; }
@@ -267,8 +268,8 @@ button.link { border: 0; background: none; padding: 6px 4px; color: var(--muted)
   .top { padding: 10px 16px; gap: var(--space-2) var(--space-5); }
   .course-row { grid-template-columns: 1fr; gap: var(--space-3); padding: var(--space-4); }
   .course-row .button { justify-self: start; }
-  .lesson { grid-template-columns: 1fr; gap: var(--space-4); }
-  .dock-bar { padding: var(--space-2) 16px; }
+  .lesson { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .dock-bar { padding: var(--space-2) 16px; flex-wrap: wrap; }
   .dock-body { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; height: 55vh; padding: 0 16px 12px; }
   body:has(.dock[data-open="true"]) main { padding-bottom: calc(55vh + 120px); }
   .side { position: static; max-height: none; overflow: visible; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
@@ -278,4 +279,4 @@ button.link { border: 0; background: none; padding: 6px 4px; color: var(--muted)
   .unit header { flex-direction: column; gap: var(--space-2); }
   .rows .kind > span:first-child:not(.tag) { display: none; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
