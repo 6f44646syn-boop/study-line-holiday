@@ -436,23 +436,26 @@ function lessonPage({ course, unit, index, lesson }) {
 // Python runs in the browser with Pyodide, downloaded on the first Run.
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.28.0/full/";
 let python = null;
+const scratchCode = new Map();
 function dockOpen() {
   const saved = localStorage.getItem("studyline-dock");
   return saved ? saved === "open" : window.matchMedia("(min-width: 861px)").matches;
 }
 function dock(lesson) {
   const open = dockOpen();
+  const scratch = scratchCode.get(lesson.id);
   return `<section class="dock" data-open="${open}" aria-label="Python terminal">
     <div class="dock-bar">
       <button type="button" id="dock-toggle" aria-expanded="${open}" aria-controls="dock-body">Python terminal</button>
       <span id="run-status" class="note" role="status"></span>
       <span class="spacer"></span>
+      <button type="button" id="return-draft" ${scratch === undefined ? "hidden" : ""}>Return to draft</button>
       <button type="button" id="clear-output">Clear</button>
       <button type="button" id="run" class="primary" title="Ctrl+Enter">Run</button>
     </div>
     <div class="dock-body" id="dock-body">
       <textarea id="code" data-lesson="${lesson.id}" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code"
-        placeholder="# Write Python here, or press Try it on any code in the lesson.&#10;# Ctrl+Enter runs it. Tab indents; press Esc first to Tab out.">${esc(localStorage.getItem("studyline-code:" + lesson.id) || "")}</textarea>
+        placeholder="# Write Python here, or press Try it on any code in the lesson.&#10;# Ctrl+Enter runs it. Tab indents; press Esc first to Tab out.">${esc(scratch ?? localStorage.getItem("studyline-code:" + lesson.id) ?? "")}</textarea>
       <pre id="output" aria-label="Output" tabindex="0"></pre>
     </div>
   </section>`;
@@ -991,8 +994,17 @@ app.addEventListener("click", (event) => {
   if (tryIt) {
     const editor = document.getElementById("code");
     editor.value = tryIt.parentElement.querySelector("code").textContent;
-    localStorage.setItem("studyline-code:" + editor.dataset.lesson, editor.value);
+    scratchCode.set(editor.dataset.lesson, editor.value);
+    document.getElementById("return-draft").hidden = false;
     setDock(true);
+    editor.focus();
+    return;
+  }
+  if (event.target.id === "return-draft") {
+    const editor = document.getElementById("code");
+    scratchCode.delete(editor.dataset.lesson);
+    editor.value = localStorage.getItem("studyline-code:" + editor.dataset.lesson) || "";
+    event.target.hidden = true;
     editor.focus();
     return;
   }
@@ -1057,7 +1069,11 @@ app.addEventListener("keydown", (event) => {
 
 app.addEventListener("input", (event) => {
   const input = event.target;
-  if (input.id === "code") { localStorage.setItem("studyline-code:" + input.dataset.lesson, input.value); return; }
+  if (input.id === "code") {
+    if (scratchCode.has(input.dataset.lesson)) scratchCode.set(input.dataset.lesson, input.value);
+    else localStorage.setItem("studyline-code:" + input.dataset.lesson, input.value);
+    return;
+  }
   if (!input.name) return;
   responses[input.name] = input.type === "radio" ? Number(input.value) : input.value;
 });
