@@ -86,14 +86,21 @@ async function sync() {
     localStorage.setItem(STORE_KEY, JSON.stringify(progress));
     syncStatus = `Synced at ${new Date().toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}.`;
     // Don't redraw mid-lesson, quiz, flashcards or endless round; the new numbers show on the next page.
-    if ((changed && !/^#\/[lqef]\//.test(location.hash)) || location.hash === "#/backup") render();
+    if (changed && !/^#\/([lqef]\/|backup)/.test(location.hash)) render();
+    showSync();
   } catch (error) {
     syncStatus = error.message;
-    if (location.hash === "#/backup") render();
+    showSync();
   } finally {
     sync.busy = false;
     if (sync.again) { sync.again = false; sync(); }
   }
+}
+// Updates the Sync page in place, leaving alone anything typed or pasted into it.
+function showSync() {
+  const status = document.getElementById("sync-status"), box = document.getElementById("backup");
+  if (status) status.textContent = syncStatus;
+  if (box && box.value === box.defaultValue) box.value = box.defaultValue = JSON.stringify(progress);
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sync(); });
 
@@ -916,7 +923,7 @@ function lockedPage(course) {
 function backupPage() {
   crumbs.innerHTML = `<a href="#/">Courses</a> / Sync`;
   const sync = syncConfig()
-    ? `<p><strong>Sync is on.</strong> <span role="status">${esc(syncStatus || "Syncing…")}</span></p>
+    ? `<p><strong>Sync is on.</strong> <span id="sync-status" role="status">${esc(syncStatus || "Syncing…")}</span></p>
       <div class="actions"><button type="button" id="sync-now" class="primary">Sync now</button><button type="button" id="sync-off">Turn sync off on this device</button></div>`
     : `<ol>
         <li>On github.com, open Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic).</li>
@@ -1035,11 +1042,13 @@ app.addEventListener("click", (event) => {
     sync();
     return;
   }
-  if (event.target.id === "sync-now") { syncStatus = "Syncing…"; render(); sync(); return; }
+  if (event.target.id === "sync-now") { syncStatus = "Syncing…"; showSync(); sync(); return; }
   if (event.target.id === "sync-off") { localStorage.removeItem(SYNC_KEY); syncStatus = ""; render(); return; }
   if (event.target.id === "restore") {
     try {
-      progress = merge(progress, shape(JSON.parse(document.getElementById("backup").value)));
+      const backup = JSON.parse(document.getElementById("backup").value);
+      if (!backup.done || !Array.isArray(backup.attempts)) throw new Error("Not a backup");
+      progress = merge(progress, shape(backup));
       save();
       location.hash = "#/";
     } catch {
