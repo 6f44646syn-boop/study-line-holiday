@@ -632,7 +632,7 @@ function asChoice(course, unit, source) {
   const quiz = Boolean(source.kind);
   const right = quiz ? answerOf(source) : shortAnswer(source.a);
   const why = quiz ? source.explanation : right !== source.a ? source.a : "";
-  return { id: source.id, prompt: quiz ? source.prompt : source.q, why, ...multipleChoice(source.id, right, ...answerPool(course, unit)) };
+  return { id: source.id, prompt: quiz ? source.prompt : source.q, why, ...multipleChoice(source.id, right, ...answerPool(course, unit).map((pool) => pool.filter((a) => !isCorrect(source, a)))) };
 }
 
 const tiles = (card, choice, asking, attr) => `<div class="tiles">${card.choices.map((c, i) => `<button type="button"
