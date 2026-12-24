@@ -886,7 +886,7 @@ function quizPage({ course, unit, index, quiz }) {
         For number answers you can type things like <code>4.2e-3</code> or <code>4.2 x 10^-3</code>.</p>
       <form id="quiz">${quiz.questions.map((q, n) => questionHTML(q, n, quiz.questions.length)).join("")}
         <div class="actions">
-          ${marked ? `<span class="score">${marked.score} / ${quiz.questions.length} (${marked.percent}%)</span>
+          ${marked ? `<span class="score" tabindex="-1">${marked.score} / ${quiz.questions.length} (${marked.percent}%)</span>
             <span>${marked.percent >= quiz.passPercent ? "Passed. The next unit is open." : `You need ${quiz.passPercent}% to pass. Read the explanations, then try again.`}</span>
             <span class="spacer"></span><button type="button" id="retry">Try again</button>
             ${marked.percent >= quiz.passPercent ? nextUnitLink(course, index) : ""}`
@@ -1069,6 +1069,8 @@ function setDock(open) {
 
 let escaped = false;
 app.addEventListener("keydown", (event) => {
+  // Enter in an answer box would mark the quiz with the rest unanswered.
+  if (event.key === "Enter" && event.target.closest(".answer")) { event.preventDefault(); return; }
   if (event.target.id !== "code") return;
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); runCode(); return; }
   if (event.key === "Escape") { escaped = true; return; }
@@ -1102,6 +1104,7 @@ app.addEventListener("submit", (event) => {
   progress.attempts.push({ quizID: found.quiz.id, date: new Date().toISOString(), score, total: correct.length, percent });
   save();
   render();
+  app.querySelector(".score").focus();
 });
 
 render();
